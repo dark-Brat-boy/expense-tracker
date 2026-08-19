@@ -3,6 +3,8 @@ package com.jompie.expenses
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.util.Log
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -24,6 +26,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,19 +37,28 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import com.jompie.expenses.sms.SmsMessage
 import com.jompie.expenses.sms.SmsReader
 import com.jompie.expenses.ui.theme.ExpenseTrackerTheme
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+
+private const val TAG = "SmsInbox"
 
 class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
 
         setContent {
             ExpenseTrackerTheme {
@@ -83,6 +95,20 @@ fun SmsInboxScreen() {
         }
     }
 
+    DisposableEffect(context) {
+        val lifecycleOwner = context as LifecycleOwner
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                permissionGranted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.READ_SMS
+                ) == PackageManager.PERMISSION_GRANTED
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     LaunchedEffect(permissionGranted, reloadKey) {
         if (!permissionGranted) {
             messages = emptyList()
@@ -94,17 +120,25 @@ fun SmsInboxScreen() {
         isLoading = true
         errorMessage = null
         try {
-            messages = withContext(Dispatchers.IO) {
+            val result = withContext(Dispatchers.IO) {
                 smsReader.readLatestInbox()
             }
+            ensureActive()
+            messages = result
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: SecurityException) {
+            Log.w(TAG, "SMS permission denied while reading inbox", e)
             messages = emptyList()
             errorMessage = "SMS permission is required to read messages."
         } catch (e: Exception) {
+            Log.e(TAG, "Failed to read SMS messages", e)
             messages = emptyList()
-            errorMessage = e.message ?: "Unable to read SMS messages."
+            errorMessage = "Unable to read SMS messages. Please try again."
         } finally {
-            isLoading = false
+            if (isActive) {
+                isLoading = false
+            }
         }
     }
 
